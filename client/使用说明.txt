@@ -1,0 +1,43 @@
+个人 Codex 客户端
+
+服务基址为 endpoint.json 中的 url 加上 /v1，申请时会显示完整地址。
+每把密钥只能调用一个模型。请求使用 Authorization: Bearer <本地 API Key>。
+密钥和申请码仅供本人使用。不要输入 ChatGPT 密码、登录令牌或 OpenAI 官方 API Key。
+
+申请新密钥
+
+1. 服务主机启动服务后，双击 ApplyKey.cmd，输入数字选择模型。每次申请都会得到独立的新密钥。按 R 刷新模型列表，Q 退出。
+2. 在其他本人设备上使用时，先在主机菜单输入 C 生成十分钟有效的一次性申请码。在另一台电脑解压新版客户端，双击 ApplyKey.cmd，输入申请码后选择模型。申请码成功使用一次或服务重启后失效。
+3. 保存显示的 Base URL、Model、Key ID 和 API Key。密钥明文只在签发时显示一次。输入 T 立即进入聊天，或回车继续。
+4. 每把 API Key 都可由主机管理者删除。持有普通 API Key 无法管理其他密钥或接续其他密钥的对话。
+
+管理现有密钥（仅限服务主机）
+
+双击 ApplyKey.cmd，输入 K，查看密钥随机部分的首尾各 4 位、关联模型、Key ID 和签发时间。所有密钥都在同一个编号列表中。删除最后一把后仍可申请新密钥，重启不自动补发。
+旧密钥显示“待识别”时，用它请求一次服务后按 R 刷新；也可在管理菜单输入 V，在本机不回显地验证旧密钥。请勿把密钥发到聊天里。
+输入序号后核对模型和 Key ID，输入大写 REVOKE 确认删除，其他输入取消。删除立即生效，并终止该密钥的推理、清除其会话缓存。列表自动刷新，直接回车返回。
+
+使用已有密钥
+
+双击 Chat.cmd，按提示输入密钥或使用已设置的 CODEX_LAN_API_KEY。主机和其他设备操作相同。输入 /new 清空聊天上下文，/exit 退出。聊天脚本默认使用 Chat Completions，不请求保存对话。
+其他客户端请将模型设为签发时显示的 Model。GET /v1/models 只列出当前密钥的模型。chat.json 和 response.json 中的 model 仅作示例，请按需替换或省略。
+若提示自签名证书不受信任，将 server.pem 指定为该连接的 HTTPS 验证证书。不要关闭 TLS 校验。包内无密钥、管理凭据或私钥。
+
+在本目录用 PowerShell 调用时，先把新密钥读到当前进程。脚本会自动查询绑定的模型。
+
+$secret = Read-Host 'API key' -AsSecureString
+$env:CODEX_LAN_API_KEY = [Net.NetworkCredential]::new('', $secret).Password
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Ask.ps1 -Models
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Ask.ps1 -Prompt "解释一下 VEX"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Ask.ps1 -Responses -Prompt "给一个 VEX 示例"
+
+安装 openai 和 httpx 后，执行 python example.py 可测试 Responses 与 Chat 流式返回。用完运行 Remove-Item Env:CODEX_LAN_API_KEY 清除变量。
+
+看图时可在 Responses 用户消息或工具结果中混用 input_text 和 input_image。Chat Completions 使用 text 和 image_url。建议把图片编码成 data:image/png;base64,... 等数据 URL。无需把图片复制到服务主机。客户端上传的图片会发送给模型，单次使用可设置 store=false。
+
+服务和新版客户端均无推理总时限。断开连接、撤销密钥、停服或上游限制仍可终止请求。默认并发 2 个请求，另有 12 个等待名额，各密钥共用同一 ChatGPT 账号额度。Responses 默认在服务进程内保存 30 分钟，合计最多 64 条，传 store=false 可关闭。
+401 表示密钥或申请码无效，404 可能表示模型与密钥不匹配。服务返回的 429 表示上游限流，本地队列满时返回 503 queue_full。服务主机可通过 Status.cmd 查看 active 和 queued。第三方网关可能另有限制。若 TCP 可达但握手失败，请检查来源 IP 和防火墙。证书更新后要换用新版客户端。
+在解压目录运行以下命令检查 HTTPS。故意不带密钥时收到 HTTP 401 即表示握手成功。
+
+$url = (Get-Content -Raw .\endpoint.json | ConvertFrom-Json).url
+curl.exe -q -i --noproxy "*" --cacert .\server.pem "$url/v1/models"

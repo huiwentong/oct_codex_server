@@ -1,0 +1,8 @@
+{
+  "model": "gpt-6.3-astra",
+  "messages": [
+    {"role": "system", "content": "用简洁的中文回答。"},
+    {"role": "user", "content": "Houdini 中的 VEX 是什么？"}
+  ],
+  "stream": false
+}

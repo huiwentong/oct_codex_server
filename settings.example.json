@@ -1,0 +1,8 @@
+{
+  "address": "192.168.16.10",
+  "port": 8787,
+  "maxRequestBytes": 0,
+  "maxConcurrent": 2,
+  "maxQueued": 12,
+  "additionalClients": []
+}

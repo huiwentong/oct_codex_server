@@ -1,0 +1,6 @@
+{
+  "model": "gpt-6.3-astra",
+  "input": "请用一句话介绍你自己。",
+  "store": false,
+  "stream": false
+}

@@ -281,7 +281,10 @@ test('offline HTTPS with a temporary server certificate and API key', async t =>
   const host = certificate('host');
   const runtime=mkdtempSync(join(tmpdir(),'codex-test-api-'));
   const registryFile=join(runtime,'model-keys.json');
-  t.after(()=>{if(existsSync(registryFile))unlinkSync(registryFile);rmdirSync(runtime);});
+  t.after(()=>{
+    for (const file of [registryFile,join(runtime,'key-usage.json')]) if(existsSync(file))unlinkSync(file);
+    rmdirSync(runtime);
+  });
   const issuer = randomBytes(32).toString('hex');
   const owner = {authorization:'Bearer '+issuer};
   const issuerHash = createHash('sha256').update(issuer).digest();
@@ -383,7 +386,7 @@ test('offline HTTPS with a temporary server certificate and API key', async t =>
     assert.equal(JSON.parse((await send(null,'/healthz')).text).maxRequestBytes,0);
     assert.equal(count, 0);
   });
-  await t.test('gateway cache hints are ignored on all generation routes, with and without streaming',async () => {
+  await t.test('gateway cache hints are never forwarded as raw data or echoed',async () => {
     const hints = {prompt_cache_key:'private-value',prompt_cache_retention:'in_memory',client_metadata:{tag:'private-tag'}};
     for (const [kind,route,data] of [
       ['responses','/v1/responses',{input:'hello',store:false}],
@@ -453,6 +456,24 @@ test('offline HTTPS with a temporary server certificate and API key', async t =>
     assert.equal((await send({ ...input,...issue,reasoning_effort:'unsupported'},'/v1/chat/completions',first)).status,400);
     const response = JSON.parse((await send({input:'hello'},'/v1/responses',first)).text);
     assert.equal(response.model,'model-b');
+    assert.equal((await send(null,'/admin/usage',first)).status,401);
+    const report=JSON.parse((await send(null,'/admin/usage',owner)).text);
+    assert.ok(!JSON.stringify(report).includes(a.api_key));
+    const mine=report.data.find(k=>k.id===a.id);
+    assert.equal(mine.total.requests,3);
+    assert.equal(mine.total.inputTokens,66);
+    assert.equal(mine.today.cachedInputTokens,9);
+    assert.equal(mine.today.hitRate,9/66);
+    assert.equal(report.data.find(k=>k.id===b.id).total.hitRate,null);
+    const pref='/admin/keys/'+a.id;
+    assert.equal((await send({effort:'high'},pref,first)).status,401);
+    assert.equal((await send({effort:'medium'},pref,owner)).status,400);
+    assert.equal((await send({effort:'high',model:'other'},pref,owner)).status,400);
+    assert.equal((await send({effort:'high'},pref,owner)).status,200);
+    assert.equal((await send({input:'hello',stream:true},'/v1/responses',first)).status,200);
+    assert.equal(seen.effort,'high');
+    assert.equal((await send({input:'hello',reasoning:{effort:'low'}},'/v1/responses',first)).status,200);
+    assert.equal(seen.effort,'low');
     const chatPath = '/v1/chat/completions/'+chat.id;
     const respPath = '/v1/responses/'+response.id;
     for (const other of [second,{}]) {
@@ -469,10 +490,54 @@ test('offline HTTPS with a temporary server certificate and API key', async t =>
     assert.deepEqual(seen.history,[{role:'assistant',text:'你好。'}]);
     assert.equal((await send(null,respPath,first)).status,200);
     assert.equal((await send(null,'/admin/keys/'+a.id,owner,'DELETE')).status,200);
+    assert.ok(!readFileSync(join(runtime,'key-usage.json'),'utf8').includes(a.id));
+    assert.ok(!JSON.parse((await send(null,'/admin/usage',owner)).text).data.some(k=>k.id===a.id));
     assert.deepEqual(JSON.parse((await send(null,'/admin/keys',owner)).text).data.map(row=>row.id),[issued.id,b.id]);
     assert.equal((await send(null,'/v1/models',first)).status,401);
     assert.equal((await send(null,'/v1/models',second)).status,200);
     assert.equal((await send(null,'/v1/models')).status,200);
+  });
+  await t.test('HTTPS: stored and stateless continuation, SSE usage, idle eviction and key isolation',async()=>{
+    const dir=mkdtempSync(join(tmpdir(),'codex-http-reuse-'));
+    const options2={...options,runtime:dir};
+    const grants=createKeys(options2);
+    const issue=()=>grants.manage({method:'POST',socket:{remoteAddress:options.address}},
+      '/admin/keys',issuerHash,async()=>({model:MODEL}));
+    const a=await issue(),b=await issue();
+    const first={authorization:'Bearer '+a.api_key},second={authorization:'Bearer '+b.api_key};
+    const lengths=[];
+    const isolated=createPersonalServer({...options2,openWorker:()=>({
+      alive:true,close(){this.alive=false;},
+      run(job,signal,emit) {lengths.push(job.history.length);emit('word');return stats;}
+    })});
+    isolated.listen(0,'127.0.0.1');
+    await once(isolated,'listening');
+    const call=(body,headers=first,route='/v1/responses',method=body?'POST':'GET')=>send(body,route,headers,method,isolated);
+    try {
+      const initial=JSON.parse((await call({input:'a'})).text);
+      const next=await call({input:'next',previous_response_id:initial.id,stream:true});
+      assert.equal(next.status,200);
+      const completed=next.text.split('\n').filter(l=>l.startsWith('data: ')).map(l=>JSON.parse(l.slice(6))).at(-1).response;
+      assert.equal(completed.usage.total_tokens,stats.totalTokens);
+      const messages=[{role:'user',content:'a'},...initial.output,{role:'user',content:'next'},...completed.output,{role:'user',content:'again'}];
+      assert.equal((await call({input:messages,store:false},second)).status,200);
+      assert.deepEqual(lengths,[0,0,4]);
+      const report=JSON.parse((await call(null,owner,'/admin/usage')).text);
+      assert.equal(report.data[0].total.requests,2);
+      assert.equal(report.data[0].total.reused,1);
+      assert.equal(report.data[1].total.reused,0);
+      assert.equal(report.data[0].total.totalTokens,2*stats.totalTokens);
+      const idle=async()=>JSON.parse((await call(null,owner,'/admin/health')).text).idleSessions;
+      assert.equal(await idle(),2);
+      assert.equal((await call(null,first,'/v1/responses/'+completed.id,'DELETE')).status,200);
+      assert.equal(await idle(),1);
+      assert.equal((await call(null,owner,'/admin/keys/'+b.id,'DELETE')).status,200);
+      assert.equal(await idle(),0);
+    } finally {
+      isolated.shutdown();
+      for (const f of ['key-usage.json','model-keys.json']) if (existsSync(join(dir,f))) unlinkSync(join(dir,f));
+      rmdirSync(dir);
+    }
   });
   await t.test('12 MiB of actual UTF-8 text reaches inference intact on all text endpoints', async () => {
     const large = '汉'.repeat(4 * 1024 * 1024);

@@ -1,4 +1,5 @@
 import { invalid } from './errors.mjs';
+import { createHash } from 'node:crypto';
 import { imagePart, textFilePart } from './image-input.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -56,7 +57,8 @@ export function clientTools(body, extra, chat, ignored = new Set()) {
     if (!object(inputSchema) || (inputSchema.type && inputSchema.type !== 'object'))
       invalid(field+'.parameters','Expected an object schema.');
     // Private aliases avoid reserved built-in names (including shell and apply_patch).
-    const alias = ('client_' + all.size + '_' + key.replace('.','_')).slice(0,64);
+    const suffix = createHash('sha256').update(key).digest('hex').slice(0,16);
+    const alias = 'client_' + key.replace('.','_').slice(0,40) + '_' + suffix;
     entry.spec = {type:'function',name:alias,description:'Client tool ' + key + '. ' + description,inputSchema};
     all.set(key,entry);
   }

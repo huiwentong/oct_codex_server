@@ -4,5 +4,8 @@
   "maxRequestBytes": 0,
   "maxConcurrent": 2,
   "maxQueued": 12,
+  "maxIdleSessions": 6,
+  "sessionIdleSeconds": 600,
+  "autoCompactTokens": 96000,
   "additionalClients": []
 }

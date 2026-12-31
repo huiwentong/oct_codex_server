@@ -24,6 +24,32 @@
 - 旧版签发的密钥首次使用前显示“待识别”。它的模型和 Key ID 仍可查看。下次认证成功后按 R 刷新，或者在管理菜单输入 V，在本机终端中验证旧密钥。该操作只查询模型列表，不发起推理。
 - 输入列表序号，核对密钥预览、模型和 ID，再输入大写 `REVOKE` 确认删除，其他输入取消。删除立即失效，终止该密钥的推理并清除其会话缓存。同模型的其他密钥继续有效。删除后列表自动刷新，直接回车返回。
 
+### 用量、缓存和默认推理
+
+主机上打开 `ApplyKey.cmd`，用以下菜单查看。其他设备的申请码和模型 API Key 都不能访问管理统计。
+
+| 按键 | 功能 |
+| --- | --- |
+| K | 查看所有密钥及今日请求数、总 Token、输入缓存命中率，按序号删除 |
+| U | 显示每把密钥的用量详情。T 切换今日和累计，R 刷新，回车返回 |
+| E | 按密钥设置该模型支持的默认推理档位。新请求立即生效，显式传入的 reasoning.effort 或 reasoning_effort 优先 |
+
+- 计数从部署统计功能后开始。每次进入推理的请求在结束时计入，包括失败或中断的请求。鉴权失败、入参错误和只查询状态不计入。按主机本地时间跨日，显示当日和累计两组数。失败、缺用量可重叠。
+- 缓存命中率 = 上游报告的命中输入 Token 总和 ÷ 已报告的输入 Token 总和。缺少完整用量的请求单独计数，没有可计算的输入时显示 `--`。输出已含推理，输入已含缓存命中。线程复用次数只说明沿用临时会话。实际命中和订阅额度消耗由上游决定。
+- 统计只将密钥 ID、日期和汇总数字写入 `%LOCALAPPDATA%\PersonalCodexServer\key-usage.json`，不写入提示词、工具参数、密钥明文或回复。重启保留统计。删除一把密钥也清除该密钥的本地统计。服务异常退出前未完成的请求可能未记录。
+- 统计文件无法读取时服务保留原文件，在内存中重新统计并在 U 菜单显示警告。可在停服后检查文件，修复或备份并移走损坏的文件，再启动服务。
+
+### 会话复用和自动压缩
+
+Responses 支持 `previous_response_id` 或完整历史续接，Chat 按原协议携带历史。全新问题无需传历史。保留相同的指令、工具集、推理档位和模型，按顺序追加新内容。传入 `previous_response_id` 时只需提交增量输入，避免自己再拼一份历史。工具结果须与工具调用的 call_id 对应。
+
+- 仅当密钥、请求类型、模型、工具、指令、推理设置和已完成的历史前缀都匹配时，才复用空闲的临时 Codex 线程。字符串 `prompt_cache_key` 可进一步区分对话，服务不会把它作为身份凭据或原样转交给 Codex。相同内容的独立首轮请求仍会分别生成。
+- 服务保持发往 Codex 的工具别名与排列稳定。能安全续接时只注入新增消息，待处理工具只接收客户端提供的真实结果。并发分支、改写历史、改变配置或线程被回收时以请求提供的完整历史重新开始。已提交推理的请求中途失败不会自动重发，防止重复消耗。
+- `store:false` 不建立可查询的响应记录。为了接续客户端重传的完整历史，临时线程在内存中最多空闲 600 秒，含该轮上下文。节点侧只索引前缀摘要。撤销密钥或关闭服务会销毁相关线程。要禁用跨请求复用，把 `maxIdleSessions` 设为 0。
+- 主机 `settings.json` 的 `maxIdleSessions` 默认 6，`sessionIdleSeconds` 默认 600。超限时先回收最早空闲的线程。活动推理仍按并发队列管理，无新增推理超时。Status.cmd 可查看 idleSessions。
+- `autoCompactTokens` 默认 96000，通过 Codex 原生 `model_auto_compact_token_limit` 控制，0 表示采用 Codex 自身的默认值。Responses 单项 `context_management` 的 compaction 阈值在 16384 至 1000000 之间时优先采用。压缩可能增加一次推理并遗漏细节，实际触发受模型上下文窗口和 Codex 版本约束。不会在网关截断原始消息，也不保证超大首轮请求都能被模型接受。
+- [OpenAI 提示词缓存说明](https://developers.openai.com/api/docs/guides/prompt-caching) 和 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference) 提供缓存前缀和压缩阈值的更多说明。
+
 **新密钥测试**　在解压后的客户端目录打开 PowerShell，前两行把密钥读入当前终端。脚本自动查询该密钥绑定的模型。
 
 ```powershell
@@ -129,11 +155,11 @@ Responses 的 user 消息可混合多个 `input_text` 和 `input_image`。图片
 
 逐字段结果见 [SDK 兼容性检查](SDK_COMPATIBILITY.md)。请求支持未压缩 JSON、zstd、gzip、br 和 deflate 编码。若设置了请求体上限，按解压后的字节数检查。可以用 `item_reference` 引用同一把密钥保存的输入或输出项。
 
-- 响应头 `x-codex-ignored-parameters` 标出已接收但没有应用的提示，包括缓存控制、client_metadata、priority 档位、采样、推理摘要、自动压缩阈值和部分 include 选项。不会回传内部推理数据。请求 priority 不保证加速。
+- 响应头 `x-codex-ignored-parameters` 标出已接收但没有应用的提示，包括 prompt_cache_retention、prompt_cache_options、client_metadata、priority 档位、采样、推理摘要、无法映射的压缩配置和部分 include 选项。不会回传内部推理数据。请求 priority 不保证加速。
 - `x-codex-adjusted-parameters` 标出近似处理的参数。有效但不可用的推理档位就近匹配，max_tokens、max_completion_tokens 和 max_output_tokens 作为长度提示传给模型，不能保证精确截断。JSON 对象模式和非严格 schema 会验证输出是 JSON 对象，非严格模式不保证每个字段约束。Chat 支持 stop 并处理跨增量的停止序列。
 - 独立压缩接口返回明文摘要消息。将其 output 和下一轮问题一起发回即可，摘要可能遗漏细节。服务不生成官方加密压缩项，不读取其他服务的加密会话。显式压缩会消耗模型额度。
 
-本服务实现 OpenAI 的图文输入、文本回复和客户端工具接口子集。每次生成启动一个独立临时线程。通过 thread/inject_items 按原顺序注入消息、调用和结果，system 映射为 developer，Responses 顶层 instructions 仅用于本轮。应用验证隔离状态，禁用本机内置工具和 MCP。未开放原生 JSON-RPC、账号管理、命令或文件接口。
+本服务实现 OpenAI 的图文输入、文本回复和客户端工具接口子集。新对话启动独立临时线程，符合复用条件的后续请求接续原线程。通过 thread/inject_items 按原顺序注入消息、调用和结果，system 映射为 developer，Responses 顶层 instructions 仅用于本轮。应用验证隔离状态，禁用本机内置工具和 MCP。未开放原生 JSON-RPC、账号管理、命令或文件接口。
 
 Responses 与 Chat Completions 都可以以 user、developer、system、assistant 消息或已配对的工具结果结束。末尾是 user 纯文本时，把这条文本交给 turn/start。其他情况通过空的 turn/start 输入从完整历史继续生成，保留助手消息的 phase，不插入额外的用户提示。Responses 只有 instructions 或有可用的 previous_response_id 时，也可省略 input 或传入空数组。只有推理元数据或工具声明，且没有可用历史或指令时，返回 400。每个工具调用仍须提供匹配的结果。
 
@@ -165,7 +191,7 @@ Responses 与 Chat Completions 都可以以 user、developer、system、assistan
 
 升级时，旧版 `access.dpapi` 对应的密钥保留原值和模型，以普通记录加入清单。迁移提交后，系统将旧文件改名为 `access.dpapi.retired` 留作加密备份。服务不会读取该备份用于认证或重新签发。删除密钥后备份不能使密钥恢复生效。若 IP 或端口变化，应依次停止服务、移除旧防火墙规则、修改 settings.json、更新证书、启动服务、恢复防火墙并重新打包客户端。
 
-离线回归测试运行 `node --test test.mjs`，使用临时证书和回环网络，需要 OpenSSL。设置上述 CODEX_LAN_API_KEY 后可执行 `uv run --no-project --with openai --with httpx python sdk_check.py` 做 SDK 严格校验。增加 `--live` 会发送四个简短的真实推理请求。
+离线回归测试运行 `node --test test.mjs sessions.test.mjs`，使用临时证书和回环网络，需要 OpenSSL。设置上述 CODEX_LAN_API_KEY 后可执行 `uv run --no-project --with openai --with httpx python sdk_check.py` 做 SDK 严格校验。增加 `--live` 会发送四个简短的真实推理请求。
 
 运行 `uv run --no-project --with openai --with httpx python sdk_tools_check.py` 会发送六个简短的真实推理请求。测试仅回传固定文本，涵盖函数、自定义工具、两种历史续接方式以及 Chat Completions。
 
@@ -173,7 +199,9 @@ Responses 与 Chat Completions 都可以以 user、developer、system、assistan
 
 ## 升级后检查
 
-1. `node --test test.mjs` 使用临时证书和回环端口验证路由、鉴权、隔离、压缩请求、图文、工具、排队和返回格式。
+1. `node --test test.mjs sessions.test.mjs` 使用临时证书和回环端口验证路由、鉴权、隔离、压缩请求、图文、工具、排队和返回格式。
 2. `uv run --no-project --with openai --with httpx python sdk_audit.py --write` 读取 SDK 顶层参数列表，若出现未覆盖字段会中止并报告。响应通过 SDK 的严格模式解析，全程使用模拟传输。
 3. `node codex_wire_check.mjs` 在临时目录中启动本机 Codex，连接本地模拟端点，验证两轮 SSE 和固定的 text(37) 工具调用。无需真实模型密钥。
 4. `uv run --no-project --with openai --with httpx python sdk_gateway_check.py` 会进行五次真实模型请求，检查压缩、续接、JSON、旧版流和工具发现。
+
+`node session_check.mjs --live` 使用三次简短真实请求验证工具接续和下一轮对话。`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test_keys.ps1 -Cache` 使用临时测试密钥发起两次真实请求，核对加权命中率与输入、总量。两项测试均会消耗主机账号额度，默认使用 gpt-5.6-luna。

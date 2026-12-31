@@ -12,6 +12,8 @@ import { ApiError, checkModel, parseRequest } from './requests.mjs';
 import { json, id, createOutput } from './outputs.mjs';
 import { createRecords } from './records.mjs';
 import { createScheduler } from './scheduler.mjs';
+import { createUsage } from './usage.mjs';
+import { createSessions } from './sessions.mjs';
 
 const routes = new Map([
   ['/v1/responses', 'responses'],
@@ -86,6 +88,8 @@ export function createPersonalServer(options, infer = ask) {
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 0) throw new Error('invalid_request_limit');
   const permitted = clientFilter(address,additionalClients);
   const records = createRecords();
+  const usage=createUsage(options.runtime);
+  const sessions=createSessions(options);
   const scheduler = createScheduler(options.maxConcurrent,options.maxQueued);
   const health = () => ({status:'ok',...scheduler.stats(),maxRequestBytes,inferenceTimeout:null});
   const server = createServer({
@@ -95,7 +99,7 @@ export function createPersonalServer(options, infer = ask) {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('x-request-id',id('req_'));
-    let output, ticket, heartbeat;
+    let output, ticket, heartbeat, lease, metrics;
     const controller = new AbortController();
     try {
       const {hash,preview} = bearerCredential(req);
@@ -107,7 +111,9 @@ export function createPersonalServer(options, infer = ask) {
         const result = await keys.manage(req,path,hash,() => input(req,4096),keyId => {
           records.purge(keyId);
           scheduler.revoke(keyId);
-        },health);
+          sessions.purge(keyId);
+          usage.purge(keyId);
+        },()=>({...health(),idleSessions:sessions.size}),usage);
         if (!res.destroyed) json(res,200,result);
         return;
       }
@@ -122,13 +128,17 @@ export function createPersonalServer(options, infer = ask) {
         return json(res,200,model);
       }
       const saved = method==='POST' ? null : records.handle(method,path,params,keyId);
-      if (saved) return json(res,200,saved);
+      if (saved) {
+        if (saved.deleted) sessions.purge(keyId,saved.id);
+        return json(res,200,saved);
+      }
       if (params.size) throw new ApiError(400,'Unsupported query parameter.',params.keys().next().value,'unsupported_parameter');
       if (!routes.has(path)) throw new ApiError(404,'Unknown API endpoint.',null,'not_found');
       if (method !== 'POST') throw new ApiError(405,'Use POST for this endpoint.',null,'method_not_allowed');
       ticket = scheduler.admit(keyId,controller);
       res.once('close', () => { if (!res.writableFinished) controller.abort(); });
-      const request = parseRequest(routes.get(path),await input(req,maxRequestBytes),
+      const body=await input(req,maxRequestBytes);
+      const request = parseRequest(routes.get(path),body,
         (id,item) => item ? records.item(id,keyId) : records.lookup(id,keyId),binding);
       compatibilityHeaders(res,request);
       if (res.destroyed) return;
@@ -143,11 +153,16 @@ export function createPersonalServer(options, infer = ask) {
       await slot;
       controller.signal.throwIfAborted();
       if (!res.headersSent) res.setHeader('x-codex-queue-wait-ms',Date.now()-queuedAt);
-      const usage = await infer(executable,request.job,controller.signal,output.emit);
+      metrics={failed:true};
+      if (infer===ask) lease=sessions.checkout(executable,request,keyId,body.prompt_cache_key,metrics);
+      const raw=metrics.raw=await (lease ? lease.run(controller.signal,output.emit)
+        : infer(executable,request.job,controller.signal,output.emit));
       if (res.destroyed) return;
       controller.signal.throwIfAborted();
-      const {result,text} = output.finish(usage);
+      const {result,text} = output.finish(raw);
+      metrics.failed=false;
       records.save(request,result,text,keyId);
+      lease?.save(result,text,raw);
     } catch (err) {
       if (res.destroyed) return;
       const { status,detail } = translateError(err,controller.signal.aborted);
@@ -161,6 +176,8 @@ export function createPersonalServer(options, infer = ask) {
       json(res,status,{error:detail});
     } finally {
       clearInterval(heartbeat);
+      lease?.release();
+      if (metrics && !ticket.revoked) usage.record(ticket.keyId,metrics);
       if (ticket) scheduler.release(ticket);
     }
   });
@@ -175,9 +192,10 @@ export function createPersonalServer(options, infer = ask) {
     if (permitted(socket.remoteAddress)) report?.(socket.remoteAddress,error.code || 'handshake_failed');
   });
   server.on('secureConnection',socket => report?.(socket.remoteAddress,'connected',socket.getProtocol()));
-  server.on('close',records.close);
+  server.on('close',()=>{records.close();sessions.close();});
   server.shutdown = () => {
     scheduler.shutdown();
+    sessions.close();
     server.close();
     server.closeAllConnections();
   };
@@ -190,7 +208,8 @@ async function main() {
   for await (const chunk of process.stdin) inputData += chunk;
   const config = JSON.parse(inputData);
   inputData = '';
-  const { address, port, additionalClients, maxRequestBytes, maxConcurrent, maxQueued } = JSON.parse(readFileSync(new URL('./settings.json', import.meta.url), 'utf8'));
+  const { address, port, additionalClients, maxRequestBytes, maxConcurrent, maxQueued,
+    maxIdleSessions,sessionIdleSeconds,autoCompactTokens } = JSON.parse(readFileSync(new URL('./settings.json', import.meta.url), 'utf8'));
   if (!/^192\.168\.16\.\d{1,3}$/.test(address) || !Number.isInteger(port) || port < 1024 || port > 65535)
     throw new Error('invalid_endpoint');
   const { runtime, executable } = config;
@@ -199,6 +218,7 @@ async function main() {
   const server = createPersonalServer({
     pfx: Buffer.from(config.pfx, 'base64'), migration:config.migration, address, executable,
     additionalClients, maxRequestBytes, maxConcurrent, maxQueued, runtime, issuerHash:Buffer.from(config.issuerHash,'base64'),
+    maxIdleSessions,sessionIdleSeconds,autoCompactTokens,
     report(ip,status,tls) {
       if (!ip || ip === address) return;
       // Only the most recent remote TLS outcome, never headers, keys or content.

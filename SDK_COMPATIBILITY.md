@@ -11,9 +11,9 @@
 | 测试结果 | 字段 |
 | --- | --- |
 | 明确拒绝 | `access_programs`, `background`, `background_options`, `conversation`, `moderation`, `prompt`, `top_logprobs` |
-| 仅兼容接收 | `context_management`, `image`, `include`, `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `service_tier`, `storage_routing`, `stream_options`, `temperature`, `top_p`, `truncation` |
+| 近似处理 | `context_management`, `max_output_tokens`, `prompt_cache_key` |
+| 仅兼容接收 | `image`, `include`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `service_tier`, `storage_routing`, `stream_options`, `temperature`, `top_p`, `truncation` |
 | 已验证接收 | `input`, `instructions`, `max_tool_calls`, `metadata`, `model`, `parallel_tool_calls`, `previous_response_id`, `reasoning`, `store`, `stream`, `text`, `tool_choice`, `tools`, `user` |
-| 近似处理 | `max_output_tokens` |
 
 ## compact
 
@@ -27,9 +27,9 @@
 | 测试结果 | 字段 |
 | --- | --- |
 | 明确拒绝 | `audio`, `logit_bias`, `logprobs`, `moderation`, `n`, `prediction`, `top_logprobs`, `web_search_options` |
-| 仅兼容接收 | `frequency_penalty`, `presence_penalty`, `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `seed`, `service_tier`, `stream_options`, `temperature`, `top_p`, `verbosity` |
+| 仅兼容接收 | `frequency_penalty`, `presence_penalty`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `seed`, `service_tier`, `stream_options`, `temperature`, `top_p`, `verbosity` |
 | 已验证接收 | `function_call`, `functions`, `messages`, `metadata`, `modalities`, `model`, `parallel_tool_calls`, `reasoning_effort`, `response_format`, `stop`, `store`, `stream`, `tool_choice`, `tools`, `user` |
-| 近似处理 | `max_completion_tokens`, `max_tokens` |
+| 近似处理 | `max_completion_tokens`, `max_tokens`, `prompt_cache_key` |
 
 ## completions
 

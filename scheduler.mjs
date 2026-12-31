@@ -52,7 +52,10 @@ export function createScheduler(maxConcurrent=2,maxQueued=12) {
     pump();
   }
   function revoke(keyId) {
-    for (const ticket of jobs) if (ticket.keyId===keyId) ticket.controller.abort();
+    for (const ticket of jobs) if (ticket.keyId===keyId) {
+      ticket.revoked=true;
+      ticket.controller.abort();
+    }
   }
   function shutdown() {
     closing=true;

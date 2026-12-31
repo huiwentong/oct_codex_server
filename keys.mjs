@@ -94,7 +94,7 @@ export function createKeys({issuerHash,runtime,executable,address,loadModels = l
     return catalog;
   }
 
-  async function manage(req,path,hash,readBody,onRevoke,health) {
+  async function manage(req,path,hash,readBody,onRevoke,health,usage) {
     const owner = req.socket.remoteAddress === address && timingSafeEqual(hash,issuerHash);
     const token = hash.toString('hex');
     for (const [code,until] of invitations) if (until <= Date.now()) invitations.delete(code);
@@ -119,6 +119,9 @@ export function createKeys({issuerHash,runtime,executable,address,loadModels = l
       return {...publicKey(entry),api_key:key};
     }
     if (!owner) throw new ApiError(403,'Host administration required.',null,'permission_denied');
+    if (method === 'GET' && path === '/admin/usage') {
+      return usage.report(entries.map(e=>({...publicKey(e),effort:e.effort,efforts:e.efforts??[]})));
+    }
     if (method === 'GET' && path === '/admin/health') return {...health(),keyCount:entries.length};
     if (method === 'POST' && path === '/admin/invitations') {
       const code = 'invite-' + random(18);
@@ -128,6 +131,16 @@ export function createKeys({issuerHash,runtime,executable,address,loadModels = l
     }
     if (method === 'GET' && path === '/admin/keys') return {data:entries.map(publicKey)};
     const match = /^\/admin\/keys\/(key_[\w-]{16})$/.exec(path);
+    if (method === 'POST' && match) {
+      const body=await readBody();
+      const entry=entries.find(e=>e.id===match[1]);
+      if (!entry) throw new ApiError(404,'Key not found.',null,'not_found');
+      if (typeof body?.effort!=='string' || Object.keys(body).length!==1 || !entry.efforts?.includes(body.effort))
+        invalid('effort','Choose an effort supported by this model.');
+      const updated={...entry,effort:body.effort};
+      commit(entries.map(e=>e===entry?updated:e));
+      return {...publicKey(updated),effort:updated.effort};
+    }
     if (method === 'DELETE' && match && entries.some(e=>e.id===match[1])) {
       commit(entries.filter(e=>e.id!==match[1]));
       onRevoke(match[1]);

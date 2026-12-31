@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { tokenCounts } from './usage.mjs';
 
 export const id = prefix => prefix + randomUUID().replaceAll('-', '');
 const now = () => Math.floor(Date.now()/1000);
@@ -9,10 +10,9 @@ export function json(res, status, data) {
 }
 
 function tokens(raw, response) {
+  raw=tokenCounts(raw);
   if (!raw) return null;
   const { inputTokens, outputTokens, totalTokens, cachedInputTokens, reasoningOutputTokens, cacheWriteInputTokens } = raw;
-  if (![inputTokens, outputTokens, totalTokens, cachedInputTokens, reasoningOutputTokens, cacheWriteInputTokens]
-    .every(n => Number.isSafeInteger(n) && n >= 0)) return null;
   return response ? {
     input_tokens:inputTokens, input_tokens_details:{ cached_tokens:cachedInputTokens, cache_write_tokens:cacheWriteInputTokens },
     output_tokens:outputTokens, output_tokens_details:{ reasoning_tokens:reasoningOutputTokens },

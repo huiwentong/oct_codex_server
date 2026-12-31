@@ -2,6 +2,8 @@ tmp/
 /settings.json
 model-keys.json
 model-keys.json.*.tmp
+key-usage.json
+key-usage.json.*.tmp
 server.json
 listening.json
 last-connection.json

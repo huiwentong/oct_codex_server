@@ -2,8 +2,8 @@ import { createServer } from 'node:https';
 import { Readable } from 'node:stream';
 import { createGunzip,createBrotliDecompress,createInflate,createZstdDecompress } from 'node:zlib';
 import { compatibilityHeaders } from './compat.mjs';
-import { isIPv4 } from 'node:net';
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { clientFilter, networkPlan, readJson, settingsPath } from './network.mjs';
+import { writeFileSync, existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ask } from './codex.mjs';
@@ -73,20 +73,13 @@ function translateError(err, aborted) {
   return new ApiError(502, reasons.get(err.message) ?? 'The model did not complete the request.', null, 'server_error', 'server_error');
 }
 
-export function clientFilter(address, additionalClients = []) {
-  if (!isIPv4(address) || !Array.isArray(additionalClients) ||
-      additionalClients.some(ip => typeof ip !== 'string' || !isIPv4(ip) || !ip.startsWith('192.168.')))
-    throw new Error('invalid_client_address');
-  const subnet = address.slice(0,address.lastIndexOf('.') + 1);
-  const extra = new Set(additionalClients);
-  return ip => typeof ip === 'string' && isIPv4(ip) && (ip.startsWith(subnet) || extra.has(ip));
-}
+export { clientFilter };
 
 export function createPersonalServer(options, infer = ask) {
   const {pfx,address,executable,additionalClients,report,maxRequestBytes = 0} = options;
   const keys = createKeys(options);
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes < 0) throw new Error('invalid_request_limit');
-  const permitted = clientFilter(address,additionalClients);
+  const permitted = clientFilter(address,additionalClients,options.allowedSubnets);
   const records = createRecords();
   const usage=createUsage(options.runtime);
   const sessions=createSessions(options);
@@ -208,16 +201,15 @@ async function main() {
   for await (const chunk of process.stdin) inputData += chunk;
   const config = JSON.parse(inputData);
   inputData = '';
-  const { address, port, additionalClients, maxRequestBytes, maxConcurrent, maxQueued,
-    maxIdleSessions,sessionIdleSeconds,autoCompactTokens } = JSON.parse(readFileSync(new URL('./settings.json', import.meta.url), 'utf8'));
-  if (!/^192\.168\.16\.\d{1,3}$/.test(address) || !Number.isInteger(port) || port < 1024 || port > 65535)
-    throw new Error('invalid_endpoint');
+  const settings=readJson(settingsPath);
+  const {address,port,allowedSubnets,additionalClients}=networkPlan(settings);
+  const {maxRequestBytes,maxConcurrent,maxQueued,maxIdleSessions,sessionIdleSeconds,autoCompactTokens}=settings;
   const { runtime, executable } = config;
   const ready = join(runtime, 'listening.json');
   const stop = join(runtime, 'stop');
   const server = createPersonalServer({
     pfx: Buffer.from(config.pfx, 'base64'), migration:config.migration, address, executable,
-    additionalClients, maxRequestBytes, maxConcurrent, maxQueued, runtime, issuerHash:Buffer.from(config.issuerHash,'base64'),
+    allowedSubnets, additionalClients, maxRequestBytes, maxConcurrent, maxQueued, runtime, issuerHash:Buffer.from(config.issuerHash,'base64'),
     maxIdleSessions,sessionIdleSeconds,autoCompactTokens,
     report(ip,status,tls) {
       if (!ip || ip === address) return;

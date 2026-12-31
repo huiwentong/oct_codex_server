@@ -66,8 +66,9 @@ test('allow only the configured extra client outside the listening subnet', () =
   for (const ip of ['192.168.15.20',addr,'192.168.16.11']) assert.equal(permit(ip),true);
   for (const ip of ['192.168.15.19','192.168.15.21','192.168.160.1','10.1.2.3',undefined])
     assert.equal(permit(ip),false);
-  for (const ip of ['192.168.15.0/24','*','192.168.15.256','1.2.3.4'])
+  for (const ip of ['192.168.15.0/24','*','192.168.15.256','0.0.0.0'])
     assert.throws(() => clientFilter(addr,[ip]));
+  assert.ok(clientFilter(addr,['10.0.0.33'])('10.0.0.33'));
 });
 
 const input = { model:MODEL, messages: [{ role: 'user', content: '你好' }] };

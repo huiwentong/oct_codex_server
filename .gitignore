@@ -1,5 +1,6 @@
 tmp/
 /settings.json
+/settings.json.*.tmp
 model-keys.json
 model-keys.json.*.tmp
 key-usage.json

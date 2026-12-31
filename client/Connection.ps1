@@ -20,7 +20,8 @@ namespace PersonalCodex {
         private readonly string token;
         public Connection(string address, string fingerprint, string key) {
             url = new Uri(address);
-            if (url.Scheme != "https" || !url.Host.StartsWith("192.168.16.") || url.HostNameType != UriHostNameType.IPv4)
+            if (url.Scheme != "https" || url.HostNameType != UriHostNameType.IPv4 ||
+                url.UserInfo.Length != 0 || url.AbsolutePath != "/" || url.Query.Length != 0 || url.Fragment.Length != 0)
                 throw new ArgumentException("Invalid endpoint");
             pin = fingerprint;
             token = key;

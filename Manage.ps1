@@ -2,17 +2,7 @@ param([ValidateSet('Start','Serve','Stop','Status','Renew','AllowFirewall','Remo
       [string]$Action='Start')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$settings = Get-Content -Raw -LiteralPath '.\settings.json' | ConvertFrom-Json
-$address = $settings.address
-$port = [int]$settings.port
-$clients = @('192.168.16.0/24')
-foreach ($ip in $settings.additionalClients) {
-    if ($ip -isnot [string] -or $ip -notmatch '^192\.168\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$' -or
-        ![Net.IPAddress]::TryParse($ip,[ref]$null)) { throw 'Invalid client IP.' }
-    $clients += $ip
-}
-if ($address -notmatch '^192\.168\.16\.\d{1,3}$' -or $port -lt 1024 -or $port -gt 65535) { throw 'Invalid endpoint.' }
-$url = "https://$address" + ":$port"
+. "$PSScriptRoot\HostTools.ps1"
 $state = Join-Path $env:LOCALAPPDATA 'PersonalCodexServer'
 $ready = Join-Path $state 'listening.json'
 $stopFile = Join-Path $state 'stop'
@@ -21,26 +11,7 @@ $profileFile = Join-Path $PSScriptRoot 'client\endpoint.json'
 $pemFile = Join-Path $PSScriptRoot 'client\server.pem'
 $identityFile = Join-Path $state 'server.json'
 $logFile = Join-Path $state 'startup.log'
-$ruleName = 'PersonalCodex-HTTPS-OwnerOnly'
-$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $winps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-
-function Find-CodexExecutable {
-    $cmd = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cmd) { return $cmd.Source }
-    $candidate = Get-ChildItem -Path "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" -File |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (!$candidate) { throw 'Codex CLI not found. Install Codex and sign in with ChatGPT.' }
-    return $candidate.FullName
-}
-
-function Get-ServerProcess {
-    if (!(Test-Path -LiteralPath $ready)) { return }
-    $record = Get-Content -Raw -LiteralPath $ready | ConvertFrom-Json
-    $running = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
-    if ($running -and $running.ProcessName -eq 'node' -and
-        $running.StartTime -le (Get-Item -LiteralPath $ready).LastWriteTime) { return $record }
-}
 
 function New-ServerIdentity {
     $key = [System.Security.Cryptography.RSACng]::new(3072)
@@ -122,35 +93,33 @@ function Export-PublicEndpoint([byte[]]$pfx) {
     } finally { $cert.Dispose() }
 }
 
-if ($Action -in 'AllowFirewall','RemoveFirewall') {
-    $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-    if (!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action ' + $Action
-        $p = Start-Process -FilePath $winps -Verb RunAs -ArgumentList $arg -WindowStyle Hidden -Wait -PassThru
-        exit $p.ExitCode
-    }
-    $rule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-    if ($Action -eq 'RemoveFirewall') {
-        if ($rule) { Remove-NetFirewallRule -Name $ruleName }
-    } elseif (!$rule) {
-        New-NetFirewallRule -Name $ruleName -DisplayName 'Personal Codex (HTTPS, local domain subnet)' -Profile Domain -Enabled True -Action Allow -Direction Inbound -Protocol TCP -LocalAddress $address -LocalPort $port -RemoteAddress $clients -Program $node -EdgeTraversalPolicy Block | Out-Null
-    } else {
-        Set-NetFirewallRule -Name $ruleName -NewDisplayName 'Personal Codex (HTTPS, local domain subnet)' -RemoteAddress $clients | Out-Null
-    }
+if ($Action -eq 'RemoveFirewall') {
+    Invoke-ServerFirewall @{remove=$true}
     return
 }
-
-$running = Get-ServerProcess
-if ($Action -eq 'Status') {
-    if ($running) { Get-HostServiceStatus } else { Write-Host 'Stopped.' }
-    return
-}
+$running = Get-ServerProcess $ready
 if ($Action -eq 'Stop') {
     if (!$running) { Write-Host 'Already stopped.'; return }
     Set-Content -LiteralPath $stopFile -Value 'stop' -Encoding ASCII
-    for ($i=0; $i -lt 40 -and (Get-ServerProcess); $i++) { Start-Sleep -Milliseconds 250 }
-    if (Get-ServerProcess) { throw 'Stop timed out.' }
+    for ($i=0; $i -lt 40 -and (Get-ServerProcess $ready); $i++) { Start-Sleep -Milliseconds 250 }
+    if (Get-ServerProcess $ready) { throw 'Stop timed out.' }
     Write-Host 'Stopped.'
+    return
+}
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+if (!(Test-Path -LiteralPath '.\settings.json')) { throw 'Missing settings.json. Run Install.cmd first.' }
+$policyJson = & $node "$PSScriptRoot\network.mjs"
+if ($LASTEXITCODE -ne 0) { throw 'Invalid network settings. Check settings.json.' }
+$settings = $policyJson | ConvertFrom-Json
+$address=$settings.address
+$port=$settings.port
+$url="https://$address"+":$port"
+if ($Action -eq 'AllowFirewall') {
+    Invoke-ServerFirewall @{program=$node; address=$address; port=$port; remote=$settings.remote; firewallProfiles=$settings.firewallProfiles}
+    return
+}
+if ($Action -eq 'Status') {
+    if ($running) { Get-HostServiceStatus } else { Write-Host 'Stopped.' }
     return
 }
 if ($running) {
@@ -165,7 +134,14 @@ if ((Get-Item -LiteralPath $state).Attributes -band [IO.FileAttributes]::Reparse
 $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetAccessRuleProtection($true, $false)
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl.SetOwner($sid)
+$existing = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    [IO.Directory]::GetAccessControl($state)
+} else {
+    [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]::new($state))
+}
+if ($existing.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {
+    throw 'The service state directory must belong to the current Windows account.'
+}
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
     [IO.Directory]::SetAccessControl($state, $acl)
@@ -198,7 +174,7 @@ $arg = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Actio
 $child = Start-Process -FilePath $winps -ArgumentList $arg -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -RedirectStandardError $logFile
 for ($i=0; $i -lt 100; $i++) {
     Start-Sleep -Milliseconds 500
-    if (Get-ServerProcess) {
+    if (Get-ServerProcess $ready) {
         Write-Host "Started $url"
         Get-HostServiceStatus
         return

@@ -2,13 +2,51 @@
 
 服务基址为 `https://<主机地址>:8787/v1`。每把 API Key 只对应一个模型，全部密钥都可单独删除。服务启动时不自动签发 API Key。所有密钥共用本机登录的 ChatGPT 个人额度。**仅本人使用**。本地密钥和申请码只用于这台主机，请勿转发或填到其他服务。[OpenAI 账号使用说明](https://help.openai.com/en/articles/10471989-openai-account-sharing-policy)
 
-## 首次从 GitHub 克隆
+## Windows 一键部署
 
-1. 在 Windows 上安装 Node.js 24 和 Codex，使用 ChatGPT 登录 Codex。
-2. 在仓库根目录用 Git Bash 运行 `cp -n settings.example.json settings.json`。将 `address` 改为本机在 `192.168.16.0/24` 网段的 IPv4 地址。模板里的 IP 仅作示例。按需修改端口及 `additionalClients`。
-3. 双击 `Start.cmd`。启动脚本会生成 `client/endpoint.json` 和 `client/server.pem`。然后打开 `ApplyKey.cmd` 申请模型密钥。
+在新机器上安装 Node.js 24 或更高版本、Codex，用 ChatGPT 登录 Codex。使用准备长期运行服务的 Windows 账号。安装器需要 Windows PowerShell 5.1，检查运行环境但不自动下载软件。
 
-本机的 `settings.json`、证书、凭据和客户端压缩包均不纳入版本控制。已有配置的主机拉取更新时无需重复复制模板。
+1. 在 Git Bash 中执行 `git clone https://github.com/huiwentong/oct_codex_server.git`，打开 `oct_codex_server` 目录。已有仓库可在目录内执行 `git pull`。
+2. 双击 [Install.cmd](Install.cmd)。首次安装检测已连接网卡，优先物理网卡，再优先有默认路由且路由和接口综合指标较低的网卡。默认端口为 `8787`。安装器从实际 IPv4 地址和前缀生成 `settings.json`。
+3. 安装器生成或复用 HTTPS 证书，启动服务并检查健康状态。Windows 请求管理员权限时确认防火墙步骤。仅此步骤需要提权。安装器会生成 `client/endpoint.json`、`client/server.pem` 和 `Personal-Codex-Client.zip`。
+4. 双击 [ApplyKey.cmd](ApplyKey.cmd) 申请模型密钥。新主机首次启动没有推理密钥。按终端显示的完整基址连接，在其他设备使用新主机生成的客户端包。不要从旧机器复制登录数据、管理凭据或证书私钥。
+
+可选命令在项目根目录的 PowerShell 中运行。以下各行独立使用。
+
+```powershell
+# 只检查环境与预选的地址，不写配置、不启停服务、不改防火墙
+.\Install.cmd -CheckOnly
+
+# 新装时指定本机已有的 IPv4 和端口，适用于多网卡主机
+.\Install.cmd -Address 10.20.5.10 -Port 8787
+
+# 仅在入站规则由管理员另行维护时使用
+.\Install.cmd -SkipFirewall
+```
+
+重新运行时以现有 `settings.json` 为准，不覆盖自定义端口、模型密钥或性能设置。旧配置缺少 `allowedSubnets` 时，升级保留原先以监听地址为基准的 /24 范围及 `additionalClients`。安装器不会把该范围自动扩大到整张网卡所在的大网段。IP 已不属于本机时，请先修正配置。地址、端口或证书需要更换时，先停止旧实例，再运行安装器。相同地址上的服务需要加载变更时，安装器会检查是否空闲，繁忙时停止安装，空闲时重启。重启会清空临时会话和未使用的申请码。
+
+## 配置允许访问的网段
+
+[settings.example.json](settings.example.json) 是完整模板。默认只允许检测到的本机网段。下例是 `settings.json` 的网络字段，请在保留其他字段的前提下按需修改。
+
+```json
+{
+  "address": "10.20.5.10",
+  "port": 8787,
+  "allowedSubnets": ["10.20.4.0/23", "172.16.8.0/24"],
+  "additionalClients": ["10.30.5.14"],
+  "firewallProfiles": ["Domain", "Private"]
+}
+```
+
+- `address` 必须是网卡上实际分配的单播 IPv4。端口为 1024 至 65535。没有固定的公司网段要求，不支持通配监听、回环、链路本地地址或 IPv6。
+- `allowedSubnets` 接受标准 IPv4 网络地址和 /1 至 /32 前缀。例子中的 `10.20.4.0/23` 覆盖 `10.20.4.x` 和 `10.20.5.x`。请填写网络地址，不能写成 `10.20.5.10/23`。不接受 `*` 或 `0.0.0.0/0`。
+- `additionalClients` 接受额外的单个 IPv4。两个列表取并集，每个请求仍需有效密钥。明确填写 `"allowedSubnets": []` 时不会自动允许同网段。两个列表都为空时，仅主机自己可访问，安装器移除本服务的入站规则。
+- `firewallProfiles` 控制规则在哪些 Windows 网络类型生效。首次安装按网卡选择 `Domain`、`Private` 或 `Public`。首次自动识别到公用网络时，核对来源后输入 `YES` 才会继续。未能识别时默认采用域和专用网络。仅在信任该网络时启用公用网络。规则同时限制程序、TCP 端口、本机 IP 和来源名单。详见 [Microsoft 防火墙规则说明](https://learn.microsoft.com/powershell/module/netsecurity/new-netfirewallrule)。
+- 修改访问范围后重新运行 `Install.cmd` 同步服务和防火墙。若 Windows 拒绝提权，服务可能已启动，防火墙尚未同步。修复权限后重新运行安装器。网络间还需已有可达路由。
+
+本机的 `settings.json`、证书、凭据和客户端压缩包均不纳入版本控制。
 
 ## 申请模型密钥
 
@@ -173,12 +211,13 @@ Responses 与 Chat Completions 都可以以 user、developer、system、assistan
 
 ## 运维
 
-服务运行于登录用户的后台进程，未配置开机自启。锁屏不影响服务，关机或注销后需重新启动。需要 Windows PowerShell 5.1、Node.js 24 及已登录的 Codex。主机只监听配置的地址。服务允许 192.168.16.0/24 和 settings.json 的 additionalClients 中逐一列出的 IPv4 地址。Windows 域防火墙规则仅针对指定 Node.js 程序和端口。
+服务运行于登录用户的后台进程，未配置开机自启。锁屏不影响服务，关机或注销后需重新启动。需要 Windows PowerShell 5.1、Node.js 24 及已登录的 Codex。主机只监听配置的地址。服务和 Windows 防火墙共用 settings.json 中的网段及单机地址列表。
 
-如果客户端 IP 变化，更新 additionalClients，重新运行 AllowFirewall.cmd 同步防火墙规则，并在空闲时用 Stop.cmd、Start.cmd 重启服务。无需更换密钥或证书。若 TCP 可达但 TLS 握手失败，先检查来源地址。服务只保留最近一次远程连接的时间、IP、握手状态和协议版本或错误代码，位置为 `%LOCALAPPDATA%\PersonalCodexServer\last-connection.json`，不记录请求头或对话内容。
+如果客户端 IP 不在现有列表中，按需更新 allowedSubnets 或 additionalClients，在服务空闲时重新运行 Install.cmd。无需更换密钥或证书。若 TCP 可达但 TLS 握手失败，先检查来源地址。服务只保留最近一次远程连接的时间、IP、握手状态和协议版本或错误代码，位置为 `%LOCALAPPDATA%\PersonalCodexServer\last-connection.json`，不记录请求头或对话内容。
 
 | 文件 | 用途 |
 | --- | --- |
+| Install.cmd | 检查环境、选择网卡、配置 HTTPS 与防火墙、启动并打包客户端 |
 | Start.cmd、Status.cmd、Stop.cmd | 后台启动、检查和停止。停服会中断当前生成 |
 | ApplyKey.cmd | 选择模型、签发新密钥、生成其他设备的申请码，按 K 查看密钥首尾、关联模型并选择删除 |
 | ShowKey.cmd、RotateKey.cmd | 旧快捷方式，均转到 ApplyKey.cmd。如需轮换，先申请新密钥并更新客户端，再在 K 菜单删除旧密钥 |
@@ -189,9 +228,9 @@ Responses 与 Chat Completions 都可以以 user、developer、system、assistan
 
 服务端私钥和独立的主机管理凭据由 Windows DPAPI 加密，保存在 `%LOCALAPPDATA%\PersonalCodexServer`。唯一的推理密钥清单是该目录的 `model-keys.json`，保存摘要、掩码预览、标识、时间、模型及推理配置。管理凭据不在客户端包内，不能调用模型。Status.cmd 通过主机管理接口 /admin/health 查看服务状态及 keyCount，不依赖任何推理密钥。
 
-升级时，旧版 `access.dpapi` 对应的密钥保留原值和模型，以普通记录加入清单。迁移提交后，系统将旧文件改名为 `access.dpapi.retired` 留作加密备份。服务不会读取该备份用于认证或重新签发。删除密钥后备份不能使密钥恢复生效。若 IP 或端口变化，应依次停止服务、移除旧防火墙规则、修改 settings.json、更新证书、启动服务、恢复防火墙并重新打包客户端。
+升级时，旧版 `access.dpapi` 对应的密钥保留原值和模型，以普通记录加入清单。迁移提交后，系统将旧文件改名为 `access.dpapi.retired` 留作加密备份。服务不会读取该备份用于认证或重新签发。删除密钥后备份不能使密钥恢复生效。若 IP 或端口变化，先停服，更新 settings.json 中的 address、port 和允许网段，再运行 Install.cmd，使用新生成的证书和客户端包。
 
-离线回归测试运行 `node --test test.mjs sessions.test.mjs`，使用临时证书和回环网络，需要 OpenSSL。设置上述 CODEX_LAN_API_KEY 后可执行 `uv run --no-project --with openai --with httpx python sdk_check.py` 做 SDK 严格校验。增加 `--live` 会发送四个简短的真实推理请求。
+防火墙模拟检查运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test_firewall.ps1`，不会修改真实规则。离线回归测试运行 `node --test test.mjs sessions.test.mjs network.test.mjs`，使用临时证书和回环网络，需要 OpenSSL。设置上述 CODEX_LAN_API_KEY 后可执行 `uv run --no-project --with openai --with httpx python sdk_check.py` 做 SDK 严格校验。增加 `--live` 会发送四个简短的真实推理请求。
 
 运行 `uv run --no-project --with openai --with httpx python sdk_tools_check.py` 会发送六个简短的真实推理请求。测试仅回传固定文本，涵盖函数、自定义工具、两种历史续接方式以及 Chat Completions。
 
@@ -199,7 +238,7 @@ Responses 与 Chat Completions 都可以以 user、developer、system、assistan
 
 ## 升级后检查
 
-1. `node --test test.mjs sessions.test.mjs` 使用临时证书和回环端口验证路由、鉴权、隔离、压缩请求、图文、工具、排队和返回格式。
+1. `node --test test.mjs sessions.test.mjs network.test.mjs` 使用临时证书和回环端口验证路由、鉴权、隔离、压缩请求、图文、工具、排队和返回格式。
 2. `uv run --no-project --with openai --with httpx python sdk_audit.py --write` 读取 SDK 顶层参数列表，若出现未覆盖字段会中止并报告。响应通过 SDK 的严格模式解析，全程使用模拟传输。
 3. `node codex_wire_check.mjs` 在临时目录中启动本机 Codex，连接本地模拟端点，验证两轮 SSE 和固定的 text(37) 工具调用。无需真实模型密钥。
 4. `uv run --no-project --with openai --with httpx python sdk_gateway_check.py` 会进行五次真实模型请求，检查压缩、续接、JSON、旧版流和工具发现。

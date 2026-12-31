@@ -5,6 +5,7 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Set-Location -LiteralPath $PSScriptRoot
 . "$PSScriptRoot\HostTools.ps1"
+. "$PSScriptRoot\StateDirectory.ps1"
 
 function Get-LanAdapters {
     $adapters=@(Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' })
@@ -70,6 +71,8 @@ function Install-Server {
     else { Write-Host '沿用现有 settings.json。' }
 
     $runtime=Join-Path $env:LOCALAPPDATA 'PersonalCodexServer'
+    $stateAction=Get-StateDirectoryAction $runtime ([Security.Principal.WindowsIdentity]::GetCurrent().User)
+    if ($stateAction -eq 'RepairEmpty') { Write-Host '发现管理员组所有的空数据目录，安装时会尝试设置为当前账号专用。' }
     $ready=Join-Path $runtime 'listening.json'
     $running=Get-ServerProcess $ready
     $listeners=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()

@@ -129,25 +129,8 @@ if ($running) {
 }
 
 Add-Type -AssemblyName System.Security
-[void][IO.Directory]::CreateDirectory($state)
-if ((Get-Item -LiteralPath $state).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe state directory.' }
-$acl = [Security.AccessControl.DirectorySecurity]::new()
-$acl.SetAccessRuleProtection($true, $false)
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$existing = if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    [IO.Directory]::GetAccessControl($state)
-} else {
-    [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]::new($state))
-}
-if ($existing.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {
-    throw 'The service state directory must belong to the current Windows account.'
-}
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    [IO.Directory]::SetAccessControl($state, $acl)
-} else {
-    [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($state), $acl)
-}
+. "$PSScriptRoot\StateDirectory.ps1"
+Initialize-StateDirectory $state
 if (!(Test-Path -LiteralPath $issuerFile)) { New-IssuerCredential }
 if ($Action -eq 'Renew' -or !(Test-Path -LiteralPath $identityFile)) { New-ServerIdentity }
 $identity = Get-Content -LiteralPath $identityFile -Raw | ConvertFrom-Json

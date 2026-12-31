@@ -26,6 +26,12 @@
 
 重新运行时以现有 `settings.json` 为准，不覆盖自定义端口、模型密钥或性能设置。旧配置缺少 `allowedSubnets` 时，升级保留原先以监听地址为基准的 /24 范围及 `additionalClients`。安装器不会把该范围自动扩大到整张网卡所在的大网段。IP 已不属于本机时，请先修正配置。地址、端口或证书需要更换时，先停止旧实例，再运行安装器。相同地址上的服务需要加载变更时，安装器会检查是否空闲，繁忙时停止安装，空闲时重启。重启会清空临时会话和未使用的申请码。
 
+### 遇到服务数据目录所有者错误
+
+若旧版安装器提示 `The service state directory must belong to the current Windows account`，请在仓库内执行 `git pull --ff-only`，使用登录 Codex 的 Windows 账号正常双击 `Install.cmd`。只需在防火墙步骤确认提权。也可先在 PowerShell 中运行 `.\Install.cmd -CheckOnly` 查看检查结果。
+
+新版在创建 `%LOCALAPPDATA%\PersonalCodexServer` 时明确指定当前账号为所有者。若旧版留下管理员组所有的空目录，安装器会尝试修复。已有其他所有者的数据目录不会被自动接管。请使用原安装账号，保留目录中的证书、密钥及统计文件。
+
 ## 配置允许访问的网段
 
 [settings.example.json](settings.example.json) 是完整模板。默认只允许检测到的本机网段。下例是 `settings.json` 的网络字段，请在保留其他字段的前提下按需修改。
